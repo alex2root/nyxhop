@@ -1,5 +1,18 @@
 # Changelog
 
+## 2.0.23
+
+* PlutoSDR: the firmware catches up with the ADRV9364, alone or paired with the other boards.
+  Pairing hands the ground station's channel tables to the aircraft (2.0.22); an aircraft whose
+  control table begins with another channel than the ground station's links in a few seconds
+  (2.0.21); an aircraft waiting to be linked listens on each bandwidth in turn, and a ground
+  station keeps its own channel tables (2.0.20); next to a busy WiFi channel the link no longer
+  narrows to 2.5 MHz and stays there (2.0.12).
+* PlutoSDR: after the link narrowed to 2.5 MHz the aircraft could stop hearing the ground
+  station, and the video stopped with it, for half a minute or longer. It keeps hearing it now.
+* Flash the new `deploy/pluto/pluto.frm` on every Pluto: the role, the channel tables and the
+  pairing are kept. The ADRV9364, ADRV9361 and PlutoSky R2 images and the apps are unchanged.
+
 ## 2.0.22
 
 * ADRV9361-Z7035: NyxHop runs on it (`deploy/adrv9361/`; `nyx_flash.py --board adrv9361`, the
