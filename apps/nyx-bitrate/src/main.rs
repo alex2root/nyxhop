@@ -495,7 +495,8 @@ impl Drop for App {
 fn main() -> eframe::Result {
     nyx_common::i18n::init(&dir());
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size([1360.0, 860.0]).with_title("NyxHop · Bitrate"),
+        viewport: egui::ViewportBuilder::default().with_inner_size([1360.0, 860.0]).with_title("NyxHop · Bitrate")
+            .with_icon(nyx_common::icon::window_icon()),
         ..Default::default()
     };
     eframe::run_native(

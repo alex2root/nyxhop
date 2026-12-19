@@ -9,7 +9,8 @@ fn main() -> eframe::Result {
     let opts = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([420.0, 780.0]) // phone-shaped
-            .with_title("NyxHop mobile (desktop test)"),
+            .with_title("NyxHop mobile (desktop test)")
+            .with_icon(nyx_common::icon::window_icon()),
         ..Default::default()
     };
     eframe::run_native(

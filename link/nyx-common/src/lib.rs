@@ -8,6 +8,8 @@ pub mod codec;
 #[path = "codec_none.rs"]
 pub mod codec;
 pub mod control;
+/// The app icon for the windows.
+pub mod icon;
 /// English or Vietnamese on screen (`t`, `tf!`), and a font that draws Vietnamese.
 pub mod i18n;
 /// v40.33 licence rows shared by the apps.

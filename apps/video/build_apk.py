@@ -122,10 +122,11 @@ def main():
             ks_pass = cand
             break
 
-    # 3) the bare APK: manifest only; hasCode=false, so no classes.dex
+    # 3) the bare APK: manifest and the launcher icon (res/); hasCode=false, so no classes.dex
     base = os.path.join(OUT, "base.apk")
     run([f"{BT}/aapt.exe", "package", "-f",
          "-M", os.path.join(ANDROID, "AndroidManifest.xml"),
+         "-S", os.path.join(ANDROID, "res"),
          "-I", JAR, "-F", base])
 
     # 4) the .so files into lib/arm64-v8a/ (STORED: Android maps them in place, no unpacking)

@@ -17,3 +17,6 @@ nyx-tx = { path = "../video/nyx-tx" }
 
 [target.'cfg(windows)'.dependencies]
 mimalloc = { workspace = true }
+
+[build-dependencies]
+embed-resource = "3"

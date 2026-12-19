@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.0.24
+
+* Apps: NyxHop has its own icon, on the app windows, the Windows programs and the Android
+  launcher (shaped to the phone's icon style, and in one colour where the phone themes its icons).
+  The board images are unchanged.
+
 ## 2.0.23
 
 * PlutoSDR: the firmware catches up with the ADRV9364, alone or paired with the other boards.

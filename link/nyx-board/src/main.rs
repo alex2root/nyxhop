@@ -58,7 +58,8 @@ fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([470.0, 760.0])
-            .with_title("NyxHop Board Control"),
+            .with_title("NyxHop Board Control")
+            .with_icon(nyx_common::icon::window_icon()),
         ..Default::default()
     };
     let s = shared.clone();

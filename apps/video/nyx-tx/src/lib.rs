@@ -521,7 +521,8 @@ pub fn run(opts: Opts) -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([520.0, 760.0])
-            .with_title("NyxHop TX"),
+            .with_title("NyxHop TX")
+            .with_icon(nyx_common::icon::window_icon()),
         ..Default::default()
     };
     let s = shared.clone();

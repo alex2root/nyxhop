@@ -158,7 +158,8 @@ fn main() -> eframe::Result {
         .unwrap_or(std::path::Path::new("."));
     nyx_common::i18n::init(lang_dir);
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size([560.0, 900.0]).with_title("NyxHop"),
+        viewport: egui::ViewportBuilder::default().with_inner_size([560.0, 900.0]).with_title("NyxHop")
+            .with_icon(nyx_common::icon::window_icon()),
         ..Default::default()
     };
     let result = eframe::run_native(

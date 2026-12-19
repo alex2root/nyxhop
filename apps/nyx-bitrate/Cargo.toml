@@ -15,3 +15,6 @@ nyx-common = { path = "../../link/nyx-common", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
 mimalloc = { workspace = true }
+
+[build-dependencies]
+embed-resource = "3"

@@ -50,7 +50,8 @@ struct WinPlace {
 
 impl WinPlace {
     fn viewport(&self) -> egui::ViewportBuilder {
-        let mut b = egui::ViewportBuilder::default().with_inner_size([1280.0, 800.0]).with_title("NyxHop Pilot");
+        let mut b = egui::ViewportBuilder::default().with_inner_size([1280.0, 800.0]).with_title("NyxHop Pilot")
+            .with_icon(nyx_common::icon::window_icon());
         if let Some(r) = self.inner {
             b = b.with_inner_size(r.size());
         }

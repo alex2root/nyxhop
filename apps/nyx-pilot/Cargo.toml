@@ -39,3 +39,6 @@ eframe = { version = "0.35.0", default-features = false, features = [
 
 [target.'cfg(windows)'.dependencies]
 mimalloc = { workspace = true }
+
+[build-dependencies]
+embed-resource = "3"
