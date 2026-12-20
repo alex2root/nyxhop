@@ -3,7 +3,7 @@
 //!   GET /video   -> MJPEG stream (multipart/x-mixed-replace: the browser plays it
 //!                   natively in an <img>, no JS decoding)
 //!   GET /stats   -> JSON metrics (UiState, the same source as the egui GUI)
-//!   GET /cmd/<t>/<line> -> console TCP proxy: t = rx(7203) | tx(7204) |
+//!   GET /cmd/<t>/<line> -> console TCP proxy: t = rx(7203) | tx(7201) |
 //!                   a(board A 7202) | b(board B 7202). Returns the text reply.
 //! Listens on 0.0.0.0 (bench LAN; the console port is open on the LAN anyway). The egui GUI stays
 //! as it is; the web page is an extra front, the engine is unchanged.
@@ -171,7 +171,8 @@ fn cmd_proxy(rest: &str) -> String {
     };
     let addr = match target {
         "rx" => "127.0.0.1:7203",
-        "tx" => "127.0.0.1:7204",
+        // nyx-tx's default console (`--ctl`); 7204 was the old layout's
+        "tx" => "127.0.0.1:7201",
         "a" => "192.168.0.10:7202",
         "b" => "192.168.0.11:7202",
         _ => return "err target rx|tx|a|b".into(),

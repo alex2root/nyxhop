@@ -587,6 +587,10 @@ pub struct RtspShared {
     pub pass: std::sync::atomic::AtomicBool,
     pub aus: std::sync::Mutex<std::collections::VecDeque<RtspAu>>,
     pub aus_cv: std::sync::Condvar,
+    /// The access units are pushed by this process itself (the relay: the pictures a first link
+    /// delivered, sent on over a second): no camera to pull, none to set over ONVIF; the client
+    /// and the ONVIF thread stand aside and `want_kbps` is read by whoever feeds.
+    pub feed: std::sync::atomic::AtomicBool,
     /// Raised when access units were thrown away before the consumer saw them (queue full,
     /// reconnect): what follows cannot be decoded until the next key frame.
     pub aus_broken: std::sync::atomic::AtomicBool,
@@ -626,6 +630,7 @@ impl RtspShared {
             pass: std::sync::atomic::AtomicBool::new(false),
             aus: std::sync::Mutex::new(std::collections::VecDeque::new()),
             aus_cv: std::sync::Condvar::new(),
+            feed: std::sync::atomic::AtomicBool::new(false),
             aus_broken: std::sync::atomic::AtomicBool::new(false),
             dims: std::sync::Mutex::new((0, 0)),
             fps_x10: std::sync::atomic::AtomicU32::new(0),
@@ -713,7 +718,7 @@ pub mod rtsp {
             if shared.stop.load(Ordering::Relaxed) {
                 return;
             }
-            if !shared.wanted.load(Ordering::Relaxed) {
+            if !shared.wanted.load(Ordering::Relaxed) || shared.feed.load(Ordering::Relaxed) {
                 set_status(&shared, "idle".into());
                 std::thread::sleep(Duration::from_millis(150));
                 continue;

@@ -213,6 +213,37 @@ pub fn far_cap_set(kbps: u32) {
 fn far_cap_kbps() -> Option<u32> {
     FAR_CAP.lock().unwrap().filter(|(_, t)| t.elapsed() < FAR_CAP_TTL).map(|(k, _)| k)
 }
+
+/// Same-channel relay (`nyx-relay --same`): whether the ground wants its copies ("!relay 0|1 <n>",
+/// nyx-rx relay_wish), when it said so, and the number of that wish. The relay listens to the
+/// video channel only, so this end says it again there, as a text block (RELAY_SAY_EVERY).
+static RELAY_WISH: std::sync::Mutex<Option<(bool, Instant, Option<u16>)>> = std::sync::Mutex::new(None);
+/// ... no word from the ground for this long: "on" (it is the ground that may be out of reach)
+const RELAY_WISH_TTL: Duration = Duration::from_secs(3);
+const RELAY_SAY_EVERY: Duration = Duration::from_secs(1);
+
+/// `n`: the ground numbers its wishes, and an older one arriving late (its board repeats texts)
+/// is dropped.
+pub fn relay_wish_set(on: bool, n: Option<u16>) {
+    let mut w = RELAY_WISH.lock().unwrap();
+    let take = match (*w, n) {
+        (Some((_, t, Some(last))), Some(n)) if t.elapsed() < RELAY_WISH_TTL => n.wrapping_sub(last) as i16 >= 0,
+        _ => true,
+    };
+    if !take {
+        return;
+    }
+    if w.is_none_or(|(o, _, _)| o != on) {
+        log(&format!("relay: the ground asks the relay to {}", if on { "send its copies" } else { "keep quiet" }));
+    }
+    *w = Some((on, Instant::now(), n));
+}
+
+/// What to tell the relay; None while the ground has never asked (an older ground: the relay then
+/// sends everything, as it did before there was a wish).
+fn relay_wish_now() -> Option<bool> {
+    RELAY_WISH.lock().unwrap().map(|(on, t, _)| on || t.elapsed() >= RELAY_WISH_TTL)
+}
 static FEC_EXTRA_Q8: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 /// ... the rung that loss was measured at: a picture going out at another (the rate control just
 /// stepped, or the repeat step) gets the XOR alone - after a fade the loss of the rung it fled
@@ -561,6 +592,8 @@ fn run(shared: Arc<Shared>, net: Arc<Net>) {
     let mut seq: u64 = 0;
     let mut frame_id: u32 = 0;
     let mut lic_info_at = Instant::now() - Duration::from_secs(10); // v40.33
+    // the same-channel relay's last word from here, when, and how many times more (relay_wish_now)
+    let mut relay_said: Option<(bool, Instant, u8)> = None;
     let mut next_frame = Instant::now();
     let mut cache: VecDeque<CacheEntry> = VecDeque::new();
     // v40.25: start at a MIDDLE rung (MCS3), not MCS0. Measured: after a nyx-tx restart at MCS0
@@ -2057,7 +2090,10 @@ fn run(shared: Arc<Shared>, net: Arc<Net>) {
             // ...and only once the receiving end is answering: while blind the rung starts at
             // MCS3 and the delivered/needed ratio is stale, which drove the camera to its floor
             // right after every restart and took half a minute to climb back (18/9).
-            if cfg.cam_adapt && shared.rtsp.onvif_ok.load(Ordering::Relaxed) && fb_fresh {
+            // A relay feeding the stream itself has no ONVIF camera: it reads `want_kbps` and
+            // hands it up its first link.
+            let cam_ok = shared.rtsp.onvif_ok.load(Ordering::Relaxed) || shared.rtsp.feed.load(Ordering::Relaxed);
+            if cfg.cam_adapt && cam_ok && fb_fresh {
                 if cam_tick.elapsed() >= Duration::from_secs(1) {
                     cam_tick = Instant::now();
                     let ceiling = crate::cam_ceiling(&shared);
@@ -2070,6 +2106,9 @@ fn run(shared: Arc<Shared>, net: Arc<Net>) {
                     }
                     let target = ((air * air_scale * CAM_HEADROOM / 1000.0) as u32).max(CAM_MIN_KBPS);
                     let target = if ceiling > 0 { target.min(ceiling) } else { target };
+                    // ... and no more than the far end decodes ("!cap" from a Pluto ground, or
+                    // from a relay whose second link carries less than this one)
+                    let target = far_cap_kbps().map_or(target, |k| target.min(k).max(CAM_MIN_KBPS));
                     let late = pst.drop_late.saturating_sub(cam_late0);
                     cam_late0 = pst.drop_late;
                     if cam_want == 0 {
@@ -2652,6 +2691,20 @@ fn run(shared: Arc<Shared>, net: Arc<Net>) {
                 frame_id = frame_id.wrapping_add(1);
                 blocks.extend(packetize(frame_id, SourceType::Text, t.as_bytes()));
             }
+        }
+        // the ground's wish for a same-channel relay, said again where the relay hears it: a
+        // change in three pictures in a row (nothing repeats a block the relay missed), else
+        // every RELAY_SAY_EVERY (the relay forgets it after 3 s)
+        if let Some(on) = relay_wish_now()
+            && relay_said.is_none_or(|(o, t, n)| o != on || n > 0 || t.elapsed() >= RELAY_SAY_EVERY)
+        {
+            let n = match relay_said {
+                Some((o, _, n)) if o == on => n.saturating_sub(1),
+                _ => 2,
+            };
+            relay_said = Some((on, Instant::now(), n));
+            frame_id = frame_id.wrapping_add(1);
+            blocks.extend(packetize(frame_id, SourceType::Text, format!("!relay {}", u8::from(on)).as_bytes()));
         }
         // v40.22: user datagrams (UDP --tlm-in): each datagram one Data frame of its own, same
         // trip/ARQ as text.

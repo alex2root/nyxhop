@@ -1364,6 +1364,13 @@ impl TxApp {
         self.drawer_open = open;
     }
 
+    /// nyxhop opens its window again on a new GPU device (the old one was lost): the preview
+    /// texture went with it, the next frame makes a new one.
+    pub fn gpu_reset(&mut self) {
+        self.tex = None;
+        self.tex_ver = u64::MAX;
+    }
+
     /// Everything behind the gear.
     fn drawer(&mut self, ui: &mut egui::Ui) {
         use nyx_common::theme as th;
@@ -1704,7 +1711,8 @@ impl eframe::App for TxApp {
         let ctx = root.ctx().clone();
         let ver = self.shared.preview_version.load(Ordering::Relaxed);
         if ver != self.tex_ver {
-            // v40.25: same guard as nyx-rx: a 0x0 frame -> drop; a size change -> a NEW handle.
+            // The same guard as nyx-rx: a 0x0 frame -> drop; a size change -> a NEW handle;
+            // the same size in place (no new GPU texture per frame).
             let snap = self.shared.preview.lock().unwrap().clone();
             if let Some(f) = snap {
                 if f.width == 0 || f.height == 0 || f.rgb.len() != f.width * f.height * 3 {
@@ -1713,7 +1721,7 @@ impl eframe::App for TxApp {
                     let img = to_color_image(&f);
                     let same = self.tex.as_ref().map_or(false, |t| t.size() == [f.width, f.height]);
                     match &mut self.tex {
-                        Some(t) if same => t.set(img, egui::TextureOptions::LINEAR),
+                        Some(t) if same => t.set_partial([0, 0], img, egui::TextureOptions::LINEAR),
                         _ => {
                             self.tex = Some(ctx.load_texture("tx", img, egui::TextureOptions::LINEAR));
                         }

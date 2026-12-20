@@ -1258,7 +1258,8 @@ fn run(shared: Arc<RtspShared>) {
         }
         let active = shared.wanted.load(Ordering::Relaxed)
             && shared.pass.load(Ordering::Relaxed)
-            && shared.onvif_adapt.load(Ordering::Relaxed);
+            && shared.onvif_adapt.load(Ordering::Relaxed)
+            && !shared.feed.load(Ordering::Relaxed);
         if !active {
             if cam.take().is_some() || shared.onvif_ok.load(Ordering::Relaxed) {
                 shared.onvif_ok.store(false, Ordering::Relaxed);

@@ -10,6 +10,8 @@ eframe = { version = "0.35.0", default-features = false, features = [
     "wgpu",
 ] }
 egui = "0.35.0"
+# wgpu's own warnings and errors into nyxhop.log
+log = "0.4"
 nyx-common = { path = "../../link/nyx-common" }
 nyx-proto = { path = "../../link/nyx-proto" }
 nyx-rx = { path = "../video/nyx-rx" }

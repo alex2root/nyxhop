@@ -5,6 +5,7 @@
 //! Usage: nyx-rx [--channel 127.0.0.1:7011]
 
 mod pc;
+mod relay_wish;
 mod web;
 
 use std::collections::VecDeque;
@@ -174,6 +175,20 @@ pub struct Shared {
     /// v40.33: the transmit end's licence lines (SourceType::Info) for the UI.
     far_lic: Mutex<String>,
     iq_stash: Mutex<std::collections::VecDeque<(u64, Instant, Vec<C32>)>>,
+    /// Relay (`relay_to`): every H.264 picture of the main layer, in order as it goes to the
+    /// decoder, is also queued here untouched for a second link's transmit path to send on.
+    relay_out: Mutex<Option<Arc<nyx_common::source::RtspShared>>>,
+    t0: Instant,
+    /// Relay: the second link's ground lost a picture and asks for a key frame; the next
+    /// Feedback up this link asks the camera end for one too.
+    pub far_idr: AtomicBool,
+    /// Same-channel relay (relay_wish): blocks delivered, copies of delivered ones, sequence
+    /// numbers skipped, pictures given up; and whether this ground wants the relay's copies now.
+    rw_ok: AtomicU64,
+    rw_dup: AtomicU64,
+    rw_holes: AtomicU64,
+    rw_lost: AtomicU64,
+    relay_wish: AtomicBool,
 }
 
 /// The link as a host that draws its own screen sees it (the pilot app): the same numbers the
@@ -340,6 +355,14 @@ pub fn setup(opts: &Opts) -> Arc<Shared> {
         tlm_rx: AtomicU64::new(0),
         far_lic: Mutex::new(String::new()),
         iq_stash: Mutex::new(std::collections::VecDeque::new()),
+        relay_out: Mutex::new(None),
+        t0: Instant::now(),
+        far_idr: AtomicBool::new(false),
+        rw_ok: AtomicU64::new(0),
+        rw_dup: AtomicU64::new(0),
+        rw_holes: AtomicU64::new(0),
+        rw_lost: AtomicU64::new(0),
+        relay_wish: AtomicBool::new(true),
     });
     spawn_control(shared.clone(), opts.arg("--ctl", "127.0.0.1:7203"));
     // v40.22: telemetry (MAVLink/GCS) in by UDP -> ground board -> narrow control channel ->
@@ -402,6 +425,7 @@ pub fn setup(opts: &Opts) -> Arc<Shared> {
     spawn_net_writer(shared.clone(), net_rx);
     spawn_demod(shared.clone(), iq_rx, sweep_tx);
     spawn_playout(shared.clone());
+    spawn_relay_wish(shared.clone());
 
     // v40.8: `--headless`, see the note of the same name in nyx-tx. Important: `disp_fps` (frames
     // ACTUALLY shown) is counted in the decode thread, NOT in the GUI paint loop, so a run without
@@ -412,6 +436,60 @@ pub fn setup(opts: &Opts) -> Arc<Shared> {
 /// Stop the threads `setup` started (the window is gone or the mode changes).
 pub fn shutdown(shared: &Shared) {
     shared.stop.store(true, Ordering::Relaxed);
+}
+
+/// Relay: hand every H.264 picture this receiver delivers to a second link's transmit path too
+/// (its `RtspShared` with `feed` set).
+pub fn relay_to(shared: &Shared, out: Arc<nyx_common::source::RtspShared>) {
+    *shared.relay_out.lock().unwrap() = Some(out);
+}
+
+/// Text up this link to the transmitting end, as the console's `say` sends it but kept out of
+/// the message log (the relay's "!cap N").
+pub fn send_text(shared: &Shared, text: &str) {
+    send_msg(shared, &Msg::UserText { text: text.to_string() });
+}
+
+/// What the console's `stats` gives about the pictures: received, lost, shown per second and
+/// the camera-to-screen delay read from the stamp in the picture (p50 ms, 0 = no stamp).
+pub fn picture_stats(shared: &Shared) -> (u64, u64, f32, f32) {
+    let u = shared.ui.lock().unwrap();
+    (u.metrics.frames_rx, u.metrics.frames_lost, u.metrics.disp_fps, u.metrics.lat_p50)
+}
+
+/// Same-channel relay: decide every 100 ms whether its copies are wanted (relay_wish) and say it
+/// up to the aircraft as "!relay 0|1 <n>", at once on a change and every second (it forgets after
+/// 3 s). `n` counts the changes: the board repeats each text on its own, spread over the next
+/// second, so an older one arrives after a newer (bench 29/10: the aircraft heard 0 1 0 1 0 1 in
+/// half a second) and the aircraft keeps only the newest.
+fn spawn_relay_wish(shared: Arc<Shared>) {
+    std::thread::Builder::new()
+        .name("rx-relay-wish".into())
+        .spawn(move || {
+            let mut w = relay_wish::RelayWish::new(Instant::now());
+            let mut said = Instant::now() - Duration::from_secs(10);
+            let mut n = 0u16;
+            while !shared.stop.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_millis(100));
+                let c = relay_wish::Counts {
+                    ok: shared.rw_ok.load(Ordering::Relaxed),
+                    dup: shared.rw_dup.load(Ordering::Relaxed),
+                    holes: shared.rw_holes.load(Ordering::Relaxed),
+                    lost: shared.rw_lost.load(Ordering::Relaxed),
+                };
+                let changed = w.tick(Instant::now(), c);
+                if let Some(why) = &changed {
+                    log(&format!("relay-wish: {why}"));
+                    n = n.wrapping_add(1);
+                }
+                shared.relay_wish.store(w.on(), Ordering::Relaxed);
+                if changed.is_some() || said.elapsed() >= Duration::from_secs(1) {
+                    said = Instant::now();
+                    send_msg(&shared, &Msg::UserText { text: format!("!relay {} {n}", u8::from(w.on())) });
+                }
+            }
+        })
+        .expect("spawn rx-relay-wish");
 }
 
 /// v14: thread that plays frames out at the source's steady period (jitter buffer). Releases one
@@ -527,17 +605,17 @@ ok");
             Some("stats") => {
                 let m = shared.ui.lock().unwrap().metrics.clone();
                 format!(
-                    "mcs={:?}\nsnr={:.1}\ncfo={:.0}\nbler={:.3}\nsegs_ok={}\nsegs_lost={}\nframes_rx={}\nframes_lost={}\nrx_fps={:.1}\ndisp_fps={:.1}\nlayer={}\npics={}/{}\ngoodput_kbps={:.0}\nharq={}/{}\nbicm={}/{}\nsig_fail={}\ndisp_gap_ms={:.0}/{:.0}/{:.0}\nhitches_10s={}\nlat_ms={:.0}/{:.0}\narq_dead={}\nok",
+                    "mcs={:?}\nsnr={:.1}\ncfo={:.0}\nbler={:.3}\nsegs_ok={}\nsegs_lost={}\nframes_rx={}\nframes_lost={}\nrx_fps={:.1}\ndisp_fps={:.1}\nlayer={}\npics={}/{}\ngoodput_kbps={:.0}\nsig_fail={}\ndisp_gap_ms={:.0}/{:.0}/{:.0}\nhitches_10s={}\nlat_ms={:.0}/{:.0}\narq_dead={}\nrelay_wish={}\nok",
                     m.active_mcs.map(|x| x.index()),
                     m.snr_db, m.cfo_hz, m.bler_recent, m.segs_ok, m.segs_lost,
                     m.frames_rx, m.frames_lost, m.rx_fps, m.disp_fps,
                     if m.layer_main { "main" } else { "base" },
                     m.pics_ok, m.pics_fail, m.goodput_kbps,
-                    m.harq_combines, m.harq_recovered, m.bicm_runs, m.bicm_rescues,
                     m.sig_failures,
                     m.disp_gap_p50, m.disp_gap_p95, m.disp_gap_max, m.hitches_10s,
                     m.lat_p50, m.lat_p95,
-                    u8::from(shared.arq_dead.load(Ordering::Relaxed))
+                    u8::from(shared.arq_dead.load(Ordering::Relaxed)),
+                    u8::from(shared.relay_wish.load(Ordering::Relaxed))
                 )
             }
             Some("set") => {
@@ -762,6 +840,9 @@ fn read_loop(
                     ));
                 }
             }
+            // a control payload the board did not take itself (one of a newer version: the
+            // aircraft's schedule said again for a relay) is not a block - as one it was NACKed
+            Ok(Msg::DecFrame { payload, .. }) if payload.starts_with(&nyx_proto::CTRL_MAGIC) => {}
             Ok(Msg::DecFrame { seq, mcs, seq_lsb, iters, llr_sum, payload }) => {
                 decf_cnt += 1;
                 if mcs != 0 {
@@ -1023,12 +1104,6 @@ fn udp_loop(
             cur = None;
         }
     }
-}
-
-/// Text up this link to the transmitting end, as the console's `say` sends it but kept out of
-/// the message log (NyxHop Pilot's aircraft settings).
-pub fn send_text(shared: &Shared, text: &str) {
-    send_msg(shared, &Msg::UserText { text: text.to_string() });
 }
 
 fn send_msg(shared: &Shared, msg: &Msg) {
@@ -1969,6 +2044,10 @@ fn demod_loop(
             // v40.53: with the cap above 8 only the NACKs still worth answering count (a block not
             // back 400 ms after it was asked for is given up); 8 counted every one of the last 2 s
             let cap = shared.nack_cap.load(Ordering::Relaxed);
+            // the direct path's loss, before any retransmission (relay_wish)
+            if full > p + 1 && full - p <= 64 {
+                shared.rw_holes.fetch_add(full - p - 1, Ordering::Relaxed);
+            }
             let open = if cap > 8 {
                 outstanding_nacks.values().filter(|(t, _)| t.elapsed() < Duration::from_millis(400)).count()
             } else {
@@ -1977,7 +2056,7 @@ fn demod_loop(
             if full > p + 1 && full - p <= 32 && open < cap {
                 for missing in p + 1..full {
                     send_msg(&shared, &Msg::Nack { seq: missing });
-                    // pairs with "nack-in" in nyx-tx's log (same PC clock): how long a NACK
+                    // pairs with "nack-in" in nyx-tx's log (NYX_LOG_NACKS=1 there; same PC clock): how long a NACK
                     // takes to reach the transmitter, apart from the retransmission's way back
                     log(&format!("nack-out seq={missing} lsb={}", missing & 0xFF));
                     outstanding_nacks.entry(missing).or_insert((Instant::now(), 1));
@@ -2053,6 +2132,7 @@ fn demod_loop(
         let mut skip_dup = false;
         if let Some(full) = link_seq {
             if delivered_seqs.contains(&full) {
+                shared.rw_dup.fetch_add(1, Ordering::Relaxed);
                 bler_window.push_back(false);
                 if bler_window.len() > 30 {
                     bler_window.pop_front();
@@ -2299,6 +2379,7 @@ fn demod_loop(
         }
         if delivered {
             segs_ok += 1;
+            shared.rw_ok.fetch_add(1, Ordering::Relaxed);
             // v32.1: use the mcs from SIG (the `mcs` variable, always real, on both the fabric and
             // the PC demod path), NOT the header's mcs_byte (the fabric DecFrame leaves the 0xFF
             // sentinel there -> ok_mcs stayed empty, the minstrel table starved for statistics ->
@@ -2504,6 +2585,7 @@ fn demod_loop(
                 let (&skip_to, _) = pending.iter().next().unwrap();
                 log(&format!("reorder: frame {n} not recovered within {} ms -> skipping to {skip_to}, asking for a keyframe", hold.as_millis()));
                 frames_lost += skip_to.wrapping_sub(n) as u64;
+                shared.rw_lost.fetch_add(skip_to.wrapping_sub(n) as u64, Ordering::Relaxed);
                 need_idr = true;
                 ltr_repair = true;
                 next_deliver_id = Some(skip_to);
@@ -2526,6 +2608,18 @@ fn demod_loop(
             rx_bytes += data.len();
             frames_rx += 1;
             fps_events.push_back(Instant::now());
+            if src == SourceType::H264
+                && let Some(r) = shared.relay_out.lock().unwrap().as_ref()
+            {
+                // the arrival time stands in for the camera's clock: the far transmit path
+                // only paces by it
+                r.push_au(nyx_common::source::RtspAu {
+                    data: data.clone(),
+                    key: data.windows(4).take(4096).any(|w| w[0] == 0 && w[1] == 0 && w[2] == 1 && matches!(w[3] & 0x1F, 5 | 7)),
+                    ts90k: (shared.t0.elapsed().as_secs_f64() * 90_000.0) as i64,
+                    at: Instant::now(),
+                });
+            }
             let d = match src {
                 SourceType::Jpeg => decode_jpeg(&data),
                 SourceType::H264 => {
@@ -2628,6 +2722,8 @@ fn demod_loop(
                     }
                 }
                 SourceType::RawData => Some(bytes_to_image(&data, 192)),
+                // the aircraft saying this ground's relay wish on to a same-channel relay: not a message
+                SourceType::Text if data.starts_with(b"!relay ") => None,
                 SourceType::Text => {
                     let t = String::from_utf8_lossy(&data).into_owned();
                     log(&format!("MSG received: {t}"));
@@ -2916,6 +3012,8 @@ fn maybe_feedback(
     // keep the 400 ms pace. v-lat: 400 -> 150 ms. The TX flow control runs on segs_ok in the
     // feedback; sparse feedback means the TX must keep a WIDE window (more delay) or throttle
     // itself (measured: 400 ms + a 10-block window -> rx_fps collapsed to 4).
+    // A relay passes the key frame its second link's ground asks for up to the camera end.
+    let need_idr = need_idr || shared.far_idr.load(Ordering::Relaxed);
     if !need_idr && last.elapsed() < Duration::from_millis(150) {
         return;
     }
@@ -2923,6 +3021,7 @@ fn maybe_feedback(
         return; // still rate-limit the recovery path
     }
     *last = Instant::now();
+    shared.far_idr.store(false, Ordering::Relaxed);
     let bler = if bler_window.is_empty() {
         0.0
     } else {
@@ -3010,6 +3109,13 @@ impl RxApp {
             range_known: 0.0,
             frozen: None,
         }
+    }
+
+    /// nyxhop opens its window again on a new GPU device (the old one was lost): the texture
+    /// went with it, the next frame makes a new one.
+    pub fn gpu_reset(&mut self) {
+        self.tex = None;
+        self.tex_ver = u64::MAX;
     }
 
     /// Event banner for the HUD: MCS moves, signal lost / recovered, the channel Auto moves to, the
@@ -3368,16 +3474,17 @@ impl eframe::App for RxApp {
         };
         // frozen (latency test): the picture on screen stays the one frozen with the counter
         if let Some((_ver, f)) = pending.filter(|_| self.frozen.is_none()) {
-            // v40.25: nyx-rx died with a wgpu panic "Texture invalid" when the picture kept
-            // switching 480x360 <-> 320x240. A 0x0 frame or a byte-count mismatch -> drop; a size
-            // change -> a NEW handle instead of set() on the same id.
+            // A 0x0 frame or a byte-count mismatch -> drop; a size change -> a NEW handle.
+            // The same size is written into the texture in place: set() made a new GPU texture
+            // per frame (8 MB at 1080p), and making one is where a lost GPU device showed as the
+            // "Texture invalid" panic (4/9, 29/10; nyxhop opens a new window for it).
             if f.width == 0 || f.height == 0 || f.rgb.len() != f.width * f.height * 3 {
                 log(&format!("gui: dropping frame of odd size {}x{} ({} B)", f.width, f.height, f.rgb.len()));
             } else {
                 let img = to_color_image(&f);
                 let same = self.tex.as_ref().map_or(false, |t| t.size() == [f.width, f.height]);
                 match &mut self.tex {
-                    Some(t) if same => t.set(img, egui::TextureOptions::LINEAR),
+                    Some(t) if same => t.set_partial([0, 0], img, egui::TextureOptions::LINEAR),
                     _ => {
                         self.tex = Some(ctx.load_texture("rx", img, egui::TextureOptions::LINEAR));
                     }

@@ -26,6 +26,8 @@ pub mod source;
 pub mod stamp;
 /// The start screen of the combined apps (which end, which board, put it into the role).
 pub mod start;
+/// The relay's screen (a board set up as the pair's same-channel relay).
+pub mod relayview;
 /// Telling Windows the app is foreground work (EcoQoS off, above normal priority).
 pub mod sys;
 pub mod theme;

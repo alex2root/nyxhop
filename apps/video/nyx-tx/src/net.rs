@@ -5,7 +5,7 @@ use std::net::{SocketAddr, TcpStream, UdpSocket};
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use nyx_common::logging::log;
 use nyx_proto::{ChunkHdr, Msg, UDP_CAPTURE_PORT, pack_chunk, read_msg, write_msg};
@@ -215,9 +215,22 @@ fn connect_loop(shared: Arc<Shared>, net: Arc<Net>, nack_tx: Sender<u64>) {
 }
 
 fn read_side(shared: &Shared, mut stream: TcpStream, nack_tx: &Sender<u64>) {
+    // NACKs in the log: a line each only with NYX_LOG_NACKS=1 (to pair with nyx-rx's "nack-out" and
+    // time a NACK's way, same PC clock); else a count every 5 s - a noisy channel brings hundreds a
+    // second, and on the board each line is a journald write (18/10, nyx-ipcam on 2474.5 MHz under
+    // Wi-Fi: 276 lines/s, journald 20 % CPU)
+    let nack_lines = std::env::var("NYX_LOG_NACKS").is_ok_and(|v| v == "1");
+    let mut nacks: Option<(Instant, u32, u64, u64)> = None; // since, count, lowest, highest seq
     loop {
         if shared.stop.load(Ordering::Relaxed) {
             return;
+        }
+        if let Some((t0, n, lo, hi)) = nacks
+            && t0.elapsed() >= Duration::from_secs(5)
+        {
+            nyx_common::logging::log(&format!(
+                "nack-in: {n} in {:.1} s (seq {lo}..{hi})", t0.elapsed().as_secs_f32()));
+            nacks = None;
         }
         match read_msg(&mut stream) {
             Ok(Msg::Feedback { snr_db, bler, segs_ok, segs_lost, need_idr, ok_mcs, ok_base }) => {
@@ -243,8 +256,15 @@ fn read_side(shared: &Shared, mut stream: TcpStream, nack_tx: &Sender<u64>) {
                 fb.ltr.push((kind, idr_pic_id, marked, current));
             }
             Ok(Msg::Nack { seq }) => {
-                // pairs with "nack-out" in nyx-rx's log (see there)
-                nyx_common::logging::log(&format!("nack-in seq={seq} lsb={}", seq & 0xFF));
+                if nack_lines {
+                    // pairs with "nack-out" in nyx-rx's log (see there)
+                    nyx_common::logging::log(&format!("nack-in seq={seq} lsb={}", seq & 0xFF));
+                } else {
+                    let e = nacks.get_or_insert((Instant::now(), 0, seq, seq));
+                    e.1 += 1;
+                    e.2 = e.2.min(seq);
+                    e.3 = e.3.max(seq);
+                }
                 let _ = nack_tx.send(seq);
                 // the pass-through worker sleeps on this; a retransmission must not wait for
                 // the next camera frame
@@ -259,6 +279,12 @@ fn read_side(shared: &Shared, mut stream: TcpStream, nack_tx: &Sender<u64>) {
             Ok(Msg::UserText { text }) if text.starts_with("!set ") => {
                 // a setting of this end from the ground (the pilot app): see remote_set
                 crate::remote_set(&shared, &text[5..]);
+            }
+            Ok(Msg::UserText { text }) if text.starts_with("!relay ") => {
+                // the ground on a same-channel relay (nyx-rx relay_wish): said on to the relay
+                let mut w = text[7..].split_whitespace();
+                let on = w.next() != Some("0");
+                crate::worker::relay_wish_set(on, w.next().and_then(|n| n.parse().ok()));
             }
             Ok(Msg::UserText { text }) => {
                 nyx_common::logging::log(&format!("MSG received: {text}"));

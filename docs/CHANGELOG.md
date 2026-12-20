@@ -1,5 +1,22 @@
 # Changelog
 
+## 2.0.25
+
+* ADRV9364: a relay. A third ADRV9364 between the aircraft and the ground station passes the
+  aircraft's video on to the ground station and the ground station's control on to the aircraft
+  when the two cannot hear each other, on the pair's own channels. It stays quiet while they hear
+  each other. Set a board up with `nyx_flash.py --role relay`, or choose **Relay** in the app; it
+  stays the relay at every power-up.
+* Apps: the start screen has a third choice, **Relay**. Its screen shows the relay board's state
+  (the aircraft heard, the video and the control it passes on), joins the board to a ground
+  station's pair over the network (**Join this ground's pair**: the pairing and the channel
+  tables), and holds its **Licence** row.
+* Apps: when the graphics driver restarts or the GPU is reset, `nyxhop` opens its window again
+  and the link and the video carry on. It used to close.
+* Flash the new `deploy/adrv9364/` on all three boards: the aircraft and the ground station take
+  part in the relaying too. The boot image is unchanged; tables, pairing and licence are kept.
+  The ADRV9361, PlutoSDR and PlutoSky R2 images are unchanged.
+
 ## 2.0.24
 
 * Apps: NyxHop has its own icon, on the app windows, the Windows programs and the Android

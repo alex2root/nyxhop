@@ -9,6 +9,7 @@ any build tool: the boot image, the FPGA design and the daemon are binaries in t
   set BOARD_PW=analog                 # ssh password (PowerShell: $env:BOARD_PW = "analog")
   python nyx_flash.py --host <ip> --role tx            # ADRV9364 as the transmitting end
   python nyx_flash.py --host <ip> --role rx            # ADRV9364 as the receiving end
+  python nyx_flash.py --host <ip> --role relay         # ADRV9364 as a relay between the two ends
   python nyx_flash.py --host <ip> --role tx --board adrv9361      # ADRV9361-Z7035 (2x2)
   python nyx_flash.py --host 192.168.0.12 --role rx --board e200
   python nyx_flash.py --host 192.168.0.10 --role tx --verify-only
@@ -32,13 +33,18 @@ import sys
 import time
 
 CONSOLE_PORT = 7202  # every board answers here, which is how --scan recognises one
-ROLE_ALIAS = {"tx": "A", "rx": "B", "a": "A", "b": "B"}
+ROLE_ALIAS = {"tx": "A", "rx": "B", "a": "A", "b": "B", "relay": "B"}
+# a relay is a receiving end's board with one more line in its cfg, and a file that says so
+# (what `role relay` from an app writes: the board stays the relay on every power-up)
+RELAY_FILE = "nyx-relay"
+RELAY_CFG_LINE = "relay same 1 6000"
+RELAY_CFG_ADD = f"\n# the pair's same-channel relay (`role relay`; `role rx` makes it a ground again)\n{RELAY_CFG_LINE}\n"
 
 
 def norm_role(r):
     k = ROLE_ALIAS.get(str(r).lower())
     if not k:
-        sys.exit(f"--role {r!r} invalid: tx | rx (or A | B)")
+        sys.exit(f"--role {r!r} invalid: tx | rx | relay (or A | B)")
     return k
 
 
@@ -292,7 +298,8 @@ def flash_adrv(a, host, role):
         print(f"  /boot/BOOT.BIN, /boot/devicetree.dtb   (from {d})")
         print(f"  /home/root/: {', '.join(n for n, _ in ADRV_HOME)}, u-dma-buf.ko?, {os.path.basename(ADRV_DAEMON)}, "
               f"{os.path.basename(ADRV_FLAG)}")
-        print(f"  {ADRV_STATE}/: nyx-radio.cfg, nyx-radio-A.cfg, nyx-radio-B.cfg, nyx-role")
+        print(f"  {ADRV_STATE}/: nyx-radio.cfg, nyx-radio-A.cfg, nyx-radio-B.cfg, nyx-role"
+              + (f", {RELAY_FILE} (the cfg ends in `{RELAY_CFG_LINE}`)" if a.relay else ""))
         print(f"  /etc/systemd/system/nyxhop.service; enable; reboot if boot changed")
         print("  desktop login (lightdm): switched off if the image runs it (it takes the processor from the radio)")
         return
@@ -323,8 +330,14 @@ def flash_adrv(a, host, role):
         b.put_file(os.path.join(d, "u-dma-buf.ko"), "/home/root/u-dma-buf.ko")
     b.put_file(os.path.join(d, "nyx-radio-node"), ADRV_DAEMON, "0755")
     b.sh(f"mkdir -p {ADRV_STATE}")
-    b.put_file(os.path.join(d, f"nyx-radio-{role}.cfg"), f"{ADRV_STATE}/nyx-radio.cfg")
-    # both roles' cfgs stay on the board: `role tx|rx` from an app switches between them
+    if a.relay:
+        cfg = open(os.path.join(d, f"nyx-radio-{role}.cfg"), encoding="utf-8").read()
+        b.put_text(cfg.rstrip("\n") + "\n" + RELAY_CFG_ADD, f"{ADRV_STATE}/nyx-radio.cfg")
+        b.put_text(RELAY_CFG_LINE + "\n", f"{ADRV_STATE}/{RELAY_FILE}")
+    else:
+        b.put_file(os.path.join(d, f"nyx-radio-{role}.cfg"), f"{ADRV_STATE}/nyx-radio.cfg")
+        b.sh(f"rm -f {ADRV_STATE}/{RELAY_FILE}")
+    # both roles' cfgs stay on the board: `role tx|rx|relay` from an app switches between them
     for r in ("A", "B"):
         b.put_file(os.path.join(d, f"nyx-radio-{r}.cfg"), f"{ADRV_STATE}/nyx-radio-{r}.cfg")
     drop_old_role_mode(b, ADRV_STATE, role)
@@ -385,6 +398,8 @@ def verify_adrv(host):
     print("  bitstream  :", b.sh(f"grep -a 'o64_rx running' {ADRV_STATE}.out | tail -1 | sed 's/.*running, //'")
           or "no 'o64_rx running' line yet")
     print("  service    :", b.sh("systemctl is-active nyxhop"))
+    role = next((l.split("=", 1)[1] for l in console(host, "role", timeout=4).splitlines() if l.startswith("role=")), "")
+    print("  role       :", role or "no answer")
     ds = desktop_state(b)
     if ds not in ("", "off"):
         print(f"  desktop    : {ADRV_DESKTOP} {ds} - it takes the processor from the radio; flash again, "
@@ -461,7 +476,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--host", help="board's current IP")
-    ap.add_argument("--role", help="tx (transmitting) | rx (receiving); A/B also work")
+    ap.add_argument("--role", help="tx (transmitting) | rx (receiving) | relay (ADRV9364: between the two); A/B also work")
     ap.add_argument("--scan", nargs="?", const="", metavar="NETWORK",
                     help="find boards on the network, e.g. --scan or --scan 192.168.1.0/24")
     ap.add_argument("--board", default="adrv9364", choices=["adrv9364", "adrv9361", "e200"])
@@ -481,6 +496,9 @@ def main():
     if not a.host or not a.role:
         sys.exit("--host and --role are required (or use --scan to find a board)")
     role = norm_role(a.role)
+    a.relay = a.role.lower() == "relay"
+    if a.relay and a.board != "adrv9364":
+        sys.exit("--role relay: the ADRV9364 only, for now")
     if a.verify_only:
         (verify_adrv if a.board in KUIPER else verify_e200)(a.host)
         return

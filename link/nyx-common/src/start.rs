@@ -103,6 +103,7 @@ fn end_vi(word: &str) -> &str {
     match word {
         "rx" => "mặt đất",
         "tx" => "máy bay",
+        "relay" => "trạm chuyển tiếp",
         o => o,
     }
 }
@@ -150,6 +151,11 @@ pub struct Chooser {
     /// was the one picked
     pub pilot_option: bool,
     pub pilot: bool,
+    /// ... the relay (the host's: nyxhop on the PC): a board set up as the pair's same-channel
+    /// relay (`role relay`), on the relay's own screen; and whether it was the one picked (the
+    /// Role is then Ground: the relay is a receiving board)
+    pub relay_option: bool,
+    pub relay: bool,
 }
 
 impl Chooser {
@@ -165,6 +171,8 @@ impl Chooser {
             hosted: None,
             pilot_option: false,
             pilot: false,
+            relay_option: false,
+            relay: false,
         };
         c.spawn_role_poll();
         c
@@ -235,6 +243,7 @@ impl Chooser {
         let board = self.board.trim().to_string();
         *self.poll_board.lock().unwrap() = board.clone();
         let set_role = self.set_role;
+        let relay = self.relay;
         let prep = self.prep.clone();
         let busy = self.busy.clone();
         *prep.lock().unwrap() = Prep::default();
@@ -247,7 +256,7 @@ impl Chooser {
             .name("prepare".into())
             .spawn(move || {
                 let addr = console_addr(&board);
-                let want = role.board_role();
+                let want = if relay { "relay" } else { role.board_role() };
                 let want_vi = end_vi(want);
                 if set_role {
                     match board_role_of(&board) {
@@ -333,7 +342,7 @@ impl Chooser {
     /// otherwise the stale value would make the host follow at once.
     pub fn take_over(&mut self, role: Role) {
         self.hosted = Some(role);
-        *self.board_role.lock().unwrap() = Some(role.board_role().to_string());
+        *self.board_role.lock().unwrap() = Some(if self.relay { "relay" } else { role.board_role() }.to_string());
         self.busy.store(false, Ordering::Relaxed);
     }
 
@@ -346,8 +355,19 @@ impl Chooser {
     /// While hosting: the board answers as the OTHER end -> that end (the host should switch).
     pub fn follow(&self) -> Option<Role> {
         let mine = self.hosted?;
+        let now = self.board_role()?;
+        if self.relay {
+            // the relay's screen: the board made a ground or an aircraft
+            return [Role::Ground, Role::Aircraft].into_iter().find(|r| now == r.board_role());
+        }
         let other = mine.other();
-        (self.board_role().as_deref() == Some(other.board_role())).then_some(other)
+        (now == other.board_role()).then_some(other)
+    }
+
+    /// While hosting a ground or an aircraft: the board answers as the relay (set up so from
+    /// another computer or a console) - the host should switch to the relay's screen.
+    pub fn follow_relay(&self) -> bool {
+        self.hosted.is_some() && !self.relay && self.board_role().as_deref() == Some("relay")
     }
 
     /// The start screen. `Event::Chosen` when a button was pressed, `Event::Ready` once the
@@ -387,6 +407,7 @@ impl Chooser {
                 let txt = match board_role.as_deref() {
                     Some("rx") => t("answers: the receiving end (ground)", "trả lời: đầu thu (mặt đất)").to_string(),
                     Some("tx") => t("answers: the transmitting end (aircraft)", "trả lời: đầu phát (máy bay)").to_string(),
+                    Some("relay") => t("answers: the relay", "trả lời: trạm chuyển tiếp").to_string(),
                     Some(o) => crate::tf!("answers: {o}", "trả lời: {o}"),
                     None => t("no answer yet", "chưa trả lời").to_string(),
                 };
@@ -414,6 +435,7 @@ impl Chooser {
                     if ui.add_enabled(!busy, btn).clicked() {
                         chosen = Some(role);
                         self.pilot = false;
+                        self.relay = false;
                     }
                     ui.add_space(8.0);
                 }
@@ -428,6 +450,23 @@ impl Chooser {
                 if ui.add_enabled(!busy, btn).clicked() {
                     chosen = Some(Role::Ground);
                     self.pilot = true;
+                    self.relay = false;
+                }
+                ui.add_space(8.0);
+            }
+            if self.relay_option {
+                let device = self.device_word();
+                let sub = crate::tf!(
+                    "a board between the two: {device} sets it up and watches it",
+                    "mạch đứng giữa hai đầu: {device} cài đặt và theo dõi nó"
+                );
+                let suggested = board_role.as_deref() == Some("relay");
+                let text = egui::RichText::new(format!("{}\n{sub}", t("Relay", "Trạm chuyển tiếp"))).size(17.0);
+                let btn = egui::Button::new(if suggested { text.color(th::GOOD) } else { text }).min_size(egui::vec2(ui.available_width(), 72.0));
+                if ui.add_enabled(!busy, btn).clicked() {
+                    chosen = Some(Role::Ground);
+                    self.pilot = false;
+                    self.relay = true;
                 }
                 ui.add_space(8.0);
             }

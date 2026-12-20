@@ -2930,6 +2930,7 @@ dependencies = [
  "eframe",
  "egui",
  "embed-resource",
+ "log",
  "mimalloc",
  "nyx-common",
  "nyx-proto",

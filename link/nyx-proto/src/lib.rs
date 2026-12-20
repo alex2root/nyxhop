@@ -192,8 +192,9 @@ pub enum Msg {
     ChanRates { rates: Vec<(u64, u8)> },
     /// Control-channel AFH, relayed by the control receiver from a CMASK frame: from epoch
     /// (epoch_hi<<8 | eff_e8) the control slots skip the pool entries set in `mask`, for the pool
-    /// whose tag is `tag` (the daemon's CMASK frame).
-    HopCtlMask { epoch_hi: u8, eff_e8: u8, mask: u16, tag: u16 },
+    /// whose tag is `tag` (the daemon's CMASK frame). Bits 16..63 travel after the tag, so a
+    /// reader that only knows 16 entries still reads the first six bytes.
+    HopCtlMask { epoch_hi: u8, eff_e8: u8, mask: u64, tag: u16 },
     /// Control-channel AFH, the control receiver's report inside the video stream: control frames
     /// it decoded on each pool entry (by position, wrapping counters since it started) for the pool
     /// whose tag is `tag`. The control transmitter compares them with what it sent on each.
@@ -367,8 +368,11 @@ pub fn encode_msg_into(body: &mut Vec<u8>, msg: &Msg) {
         Msg::HopCtlMask { epoch_hi, eff_e8, mask, tag } => {
             body.push(*epoch_hi);
             body.push(*eff_e8);
-            body.extend_from_slice(&mask.to_le_bytes());
+            body.extend_from_slice(&(*mask as u16).to_le_bytes());
             body.extend_from_slice(&tag.to_le_bytes());
+            if *mask >> 16 != 0 {
+                body.extend_from_slice(&mask.to_le_bytes()[2..]);
+            }
         }
         Msg::CtlRxCount { tag, counts } => {
             body.extend_from_slice(&tag.to_le_bytes());
@@ -702,7 +706,13 @@ pub fn decode_msg(buf: &[u8]) -> io::Result<Msg> {
                 return Err(err());
             }
             let w = |i: usize| u16::from_le_bytes([body[i], body[i + 1]]);
-            Ok(Msg::HopCtlMask { epoch_hi: body[0], eff_e8: body[1], mask: w(2), tag: w(4) })
+            let mut mask = u64::from(w(2));
+            if body.len() >= 12 {
+                let mut b = [0u8; 8];
+                b[2..].copy_from_slice(&body[6..12]);
+                mask |= u64::from_le_bytes(b);
+            }
+            Ok(Msg::HopCtlMask { epoch_hi: body[0], eff_e8: body[1], mask, tag: w(4) })
         }
         25 => {
             if body.len() < 3 {
@@ -1091,6 +1101,7 @@ mod lic_msgs {
             Msg::ChanRates { rates: vec![(2_406_500_000, 5), (2_424_500_000, 0), (5_800_000_000, 15)] },
             Msg::ChanRates { rates: vec![] },
             Msg::HopCtlMask { epoch_hi: 7, eff_e8: 255, mask: 0b1010, tag: 0xBEEF },
+            Msg::HopCtlMask { epoch_hi: 1, eff_e8: 2, mask: 0x8000_0000_0001_0002, tag: 3 },
             Msg::CtlRxCount { tag: 0x1234, counts: vec![0, 65535, 17, 4] },
             Msg::CtlRxCount { tag: 0, counts: vec![] },
         ] {

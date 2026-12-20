@@ -108,6 +108,24 @@ TCP, aircraft -> ground, 10 s:
   ...
 ```
 
+### Relay: a third board between the two ends
+
+When the aircraft flies out of the ground station's reach, or behind a hill, a third ADRV9364
+between the two passes the aircraft's video on to the ground station and the ground station's
+control on to the aircraft. It works on the pair's own channels, so it needs no frequencies of its
+own, and it stays quiet while the two ends hear each other.
+
+```bash
+python link/scripts/nyx_flash.py --host 192.168.0.12 --role relay   # the relay board
+```
+
+A board that already runs NyxHop becomes the relay from the app: run `nyxhop`, choose **Relay**
+and the board's address. The relay screen shows whether it hears the aircraft and what it passes
+on; **Join this ground's pair** copies the pairing and the channel tables from the ground station
+(both boards on this computer's network). The board stays the relay at every power-up. The relay
+and the two ends are ADRV9364 boards running 2.0.25 or newer. Like any board, the relay has its
+own free hours and then its own licence, in the **Licence** row of the same screen.
+
 ### Measuring the link
 
 `nyx-bitrate` measures what your link carries: the aircraft board sends test packets, the ground
